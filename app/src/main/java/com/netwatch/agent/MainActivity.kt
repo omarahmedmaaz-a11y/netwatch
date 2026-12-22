@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
@@ -23,7 +22,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPort: EditText
     private lateinit var etDeviceName: EditText
     private lateinit var btnToggle: Button
-    private lateinit var btnOpenDashboard: Button
     private lateinit var tvStatus: TextView
     private lateinit var tvStats: TextView
 
@@ -45,7 +43,6 @@ class MainActivity : AppCompatActivity() {
         etPort = findViewById(R.id.etPort)
         etDeviceName = findViewById(R.id.etDeviceName)
         btnToggle = findViewById(R.id.btnToggle)
-        btnOpenDashboard = findViewById(R.id.btnOpenDashboard)
         tvStatus = findViewById(R.id.tvStatus)
         tvStats = findViewById(R.id.tvStats)
 
@@ -57,14 +54,6 @@ class MainActivity : AppCompatActivity() {
         etPort.setText(prefs.getString("port", "5000"))
         etDeviceName.setText(prefs.getString("device_name", Build.MODEL ?: "موبايل أندرويد"))
 
-        btnOpenDashboard.setOnClickListener {
-            val ip = etPcIp.text.toString().trim()
-            val port = etPort.text.toString().trim().ifEmpty { "5000" }
-            if (ip.isNotEmpty()) {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://$ip:$port")))
-            }
-        }
-
         btnToggle.setOnClickListener {
             if (NetWatchService.isRunning) {
                 stopService(Intent(this, NetWatchService::class.java))
@@ -75,7 +64,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        updateButtonText()
+        // Auto-start monitoring immediately when the app opens
+        if (!NetWatchService.isRunning) {
+            startMonitoringService()
+        } else {
+            updateButtonText()
+        }
     }
 
     private fun startMonitoringService() {
