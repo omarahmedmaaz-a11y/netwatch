@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -61,15 +63,29 @@ class NetWatchService : Service() {
         return START_STICKY
     }
 
+    private fun fmtBytes(b: Long): String {
+        if (b <= 0L) return "0 B"
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            b >= gb -> String.format(Locale.US, "%.2f GB", b / gb)
+            b >= mb -> String.format(Locale.US, "%.2f MB", b / mb)
+            b >= kb -> String.format(Locale.US, "%.1f KB", b / kb)
+            else -> "$b B"
+        }
+    }
+
     private fun startLoop() {
         task?.cancel(true)
         val prefs = getSharedPreferences("netwatch_prefs", Context.MODE_PRIVATE)
         val ip = prefs.getString("pc_ip", "192.168.100.124") ?: "192.168.100.124"
         val port = prefs.getString("port", "5000") ?: "5000"
         val name = prefs.getString("device_name", Build.MODEL ?: "موبايل أندرويد") ?: "موبايل أندرويد"
-        val deviceId = prefs.getString("device_id", null) ?: "android-${java.util.UUID.randomUUID().toString().take(8)}".also {
-            prefs.edit().putString("device_id", it).apply()
-        }
+        val deviceId = prefs.getString("device_id", null)
+            ?: "android-${java.util.UUID.randomUUID().toString().take(8)}".also {
+                prefs.edit().putString("device_id", it).apply()
+            }
         val endpoint = "http://$ip:$port/api/report"
 
         task = scheduler.scheduleAtFixedRate({
@@ -96,29 +112,44 @@ class NetWatchService : Service() {
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
                 val code = conn.responseCode
+                val respText = if (code in 200..299) {
+                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                } else ""
                 conn.disconnect()
 
-                val rxMb = rx / (1024.0 * 1024.0)
-                val txMb = tx / (1024.0 * 1024.0)
-                val statusText = if (code in 200..299) {
-                    "الحالة: متصل بالكمبيوتر ويعمل في الخلفية"
+                if (code in 200..299 && respText.isNotEmpty()) {
+                    val json = JSONObject(respText)
+                    val todayBytes = json.optLong("today_bytes", 0L)
+                    val monthBytes = json.optLong("month_bytes", 0L)
+                    val limitGb = json.optDouble("daily_limit_gb", 0.0)
+                    val overLimit = json.optBoolean("over_limit", false)
+
+                    val limitLabel = if (limitGb > 0) String.format(Locale.US, " / %.1f GB", limitGb) else ""
+                    val statusText = if (overLimit) {
+                        "تحذير: تخطّيت الحد اليومي ($limitGb GB)!"
+                    } else {
+                        "الحالة: متصل بالكمبيوتر ويعمل في الخلفية"
+                    }
+                    val statsText = "اليوم: ${fmtBytes(todayBytes)}$limitLabel\nالشهر: ${fmtBytes(monthBytes)}"
+                    val notifText = if (overLimit) {
+                        "تخطّيت الحد اليومي! • اليوم: ${fmtBytes(todayBytes)}"
+                    } else {
+                        "اليوم: ${fmtBytes(todayBytes)}$limitLabel • الشهر: ${fmtBytes(monthBytes)}"
+                    }
+                    updateNotification(notifText)
+                    broadcastStatus(statusText, statsText)
                 } else {
-                    "الحالة: رد غير متوقع ($code)"
+                    val statusText = "الحالة: رد غير متوقع ($code)"
+                    updateNotification(statusText)
+                    broadcastStatus(statusText, "تعذر قراءة الاستهلاك")
                 }
-                val statsText = String.format(
-                    Locale.US,
-                    "التحميل: %.2f MB  |  الرفع: %.2f MB",
-                    rxMb, txMb
-                )
-                updateNotification(if (code in 200..299) "متصل • $statsText" else statusText)
-                broadcastStatus(statusText, statsText)
             } catch (e: Exception) {
                 val err = "الحالة: تعذر الاتصال (${e.javaClass.simpleName})"
                 val hint = "تأكد إنك على نفس الواي فاي وإن NetWatch شغال على الكمبيوتر"
                 updateNotification("في انتظار اتصال الكمبيوتر...")
                 broadcastStatus(err, hint)
             }
-        }, 0, 5, TimeUnit.SECONDS)
+        }, 0, 10, TimeUnit.SECONDS)
     }
 
     private fun broadcastStatus(status: String, stats: String) {
@@ -178,7 +209,7 @@ class NetWatchService : Service() {
         isRunning = false
         task?.cancel(true)
         scheduler.shutdownNow()
-        broadcastStatus("الحالة: متوقف", "التحميل: --  |  الرفع: --")
+        broadcastStatus("الحالة: متوقف", "اليوم: --\nالشهر: --")
         super.onDestroy()
     }
 
