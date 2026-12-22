@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NetWatch" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#38BDF8</item>
+        <item name="colorPrimaryVariant">#0EA5E9</item>
+        <item name="colorOnPrimary">#0B1120</item>
+        <item name="android:statusBarColor">#0B1120</item>
+        <item name="android:windowBackground">#0B1120</item>
+    </style>
+</resources>
