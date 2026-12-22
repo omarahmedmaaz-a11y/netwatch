@@ -5,19 +5,25 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.net.TrafficStats
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -39,6 +45,8 @@ class NetWatchService : Service() {
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var task: ScheduledFuture<*>? = null
+    private var lastAppsQueryTs: Long = 0L
+    private var cachedTopApps: JSONArray = JSONArray()
 
     override fun onCreate() {
         super.onCreate()
@@ -76,6 +84,76 @@ class NetWatchService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun queryTopAppsToday(): JSONArray {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastAppsQueryTs < 30_000L && cachedTopApps.length() > 0) {
+            return cachedTopApps
+        }
+        val arr = JSONArray()
+        try {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val startMs = cal.timeInMillis
+            val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+            val totalsByUid = HashMap<Int, Long>()
+
+            fun accumulate(networkType: Int) {
+                var stats: NetworkStats? = null
+                try {
+                    stats = nsm.querySummary(networkType, null, startMs, nowMs)
+                    val bucket = NetworkStats.Bucket()
+                    while (stats.hasNextBucket()) {
+                        stats.getNextBucket(bucket)
+                        val uid = bucket.uid
+                        if (uid <= 1000) continue
+                        val sum = bucket.rxBytes + bucket.txBytes
+                        if (sum > 0L) {
+                            totalsByUid[uid] = (totalsByUid[uid] ?: 0L) + sum
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { stats?.close() } catch (_: Exception) {}
+                }
+            }
+
+            accumulate(ConnectivityManager.TYPE_WIFI)
+            accumulate(ConnectivityManager.TYPE_MOBILE)
+
+            val pm = packageManager
+            val top = totalsByUid.entries
+                .sortedByDescending { it.value }
+                .take(5)
+
+            for ((uid, bytes) in top) {
+                val pkgs = pm.getPackagesForUid(uid)
+                val label = if (!pkgs.isNullOrEmpty()) {
+                    try {
+                        val ai = pm.getApplicationInfo(pkgs[0], PackageManager.GET_META_DATA)
+                        pm.getApplicationLabel(ai).toString()
+                    } catch (_: Exception) {
+                        pkgs[0].substringAfterLast('.')
+                    }
+                } else {
+                    "تطبيق آخر"
+                }
+                arr.put(JSONObject().apply {
+                    put("app", label)
+                    put("bytes", bytes)
+                })
+            }
+            cachedTopApps = arr
+            lastAppsQueryTs = nowMs
+        } catch (_: Exception) {
+        }
+        return arr
+    }
+
     private fun startLoop() {
         task?.cancel(true)
         val prefs = getSharedPreferences("netwatch_prefs", Context.MODE_PRIVATE)
@@ -91,6 +169,7 @@ class NetWatchService : Service() {
         task = scheduler.scheduleAtFixedRate({
             val rx = TrafficStats.getTotalRxBytes().let { if (it == TrafficStats.UNSUPPORTED.toLong() || it < 0) 0L else it }
             val tx = TrafficStats.getTotalTxBytes().let { if (it == TrafficStats.UNSUPPORTED.toLong() || it < 0) 0L else it }
+            val topApps = queryTopAppsToday()
 
             try {
                 val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -108,6 +187,7 @@ class NetWatchService : Service() {
                     put("bytes_rx", rx)
                     put("bytes_tx", tx)
                     put("mode", "counter")
+                    put("top_apps", topApps)
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
