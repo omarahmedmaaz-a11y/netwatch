@@ -2,6 +2,7 @@ package com.netwatch.agent
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,10 +12,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -69,12 +72,43 @@ class MainActivity : AppCompatActivity() {
         }
 
         requestBatteryExemption()
+        requestUsageAccessIfNeeded()
 
-        // Auto-start monitoring immediately when the app opens
         if (!NetWatchService.isRunning) {
             startMonitoringService()
         } else {
             updateButtonText()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasUsageAccess(): Boolean {
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+            } else {
+                appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun requestUsageAccessIfNeeded() {
+        val prefs = getSharedPreferences("netwatch_prefs", Context.MODE_PRIVATE)
+        if (!hasUsageAccess() && !prefs.getBoolean("usage_prompted_once", false)) {
+            prefs.edit().putBoolean("usage_prompted_once", true).apply()
+            Toast.makeText(
+                this,
+                "فعّل إذن الوصول للاستخدام لـ NetWatch لعرض أكتر التطبيقات استهلاكًا",
+                Toast.LENGTH_LONG
+            ).show()
+            try {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } catch (_: Exception) {
+            }
         }
     }
 
