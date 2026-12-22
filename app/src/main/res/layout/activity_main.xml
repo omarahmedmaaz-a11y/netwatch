@@ -24,7 +24,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="إرسال استهلاك النت تلقائيًا للكمبيوتر على نفس الواي فاي"
+            android:text="يعمل تلقائيًا لإرسال استهلاك النت على نفس الواي فاي"
             android:textColor="#94A3B8"
             android:textSize="14sp"
             android:layout_marginTop="4dp"
@@ -102,7 +102,6 @@
 
         <Button
             android:id="@+id/btnToggle"
-            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="54dp"
             android:text="تشغيل المراقبة"
@@ -116,6 +115,7 @@
             android:id="@+id/btnOpenDashboard"
             android:layout_width="match_parent"
             android:layout_height="48dp"
+            android:visibility="gone"
             android:text="فتح لوحة التحكم في المتصفح"
             android:textSize="14sp"
             android:textColor="#38BDF8"
