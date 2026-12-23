@@ -199,10 +199,14 @@ class NetWatchService : Service() {
 
     private fun sendReport() {
         val prefs = getSharedPreferences("netwatch_prefs", Context.MODE_PRIVATE)
-        val serverIp = prefs.getString("server_ip", "192.168.100.124")
+        val serverIp = prefs.getString("pc_ip", "192.168.100.124")
             ?.trim()
             .orEmpty()
             .ifEmpty { "192.168.100.124" }
+        val port = prefs.getString("port", "5000")
+            ?.trim()
+            .orEmpty()
+            .ifEmpty { "5000" }
         val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
             ?: (Build.MODEL ?: "android")
         val savedName = prefs.getString("device_name", "")?.trim().orEmpty()
@@ -243,7 +247,7 @@ class NetWatchService : Service() {
 
         var conn: HttpURLConnection? = null
         try {
-            val url = URL("http://$serverIp:5000/api/report")
+            val url = URL("http://$serverIp:$port/api/report")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 5000
