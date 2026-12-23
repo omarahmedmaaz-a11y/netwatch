@@ -14,72 +14,80 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.TrafficStats
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.Process
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 class NetWatchService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "netwatch_monitor_channel"
-        const val NOTIFICATION_ID = 1001
-        const val PREFS_NAME = "netwatch_prefs"
-        const val KEY_SERVER_IP = "server_ip"
-        const val KEY_DEVICE_NAME = "device_name"
-        const val KEY_RUNNING = "is_running"
-        const val KEY_TODAY_TEXT = "today_text"
-        const val KEY_MONTH_TEXT = "month_text"
-        const val KEY_STATUS_TEXT = "status_text"
-        const val DEFAULT_IP = "192.168.100.124"
-        const val INTERVAL_MS = 10_000L
+        const val CHANNEL_ID = "netwatch_bg_channel"
+        const val NOTIF_ID = 1001
+        const val ACTION_STATUS = "com.netwatch.agent.STATUS"
+        const val EXTRA_STATUS = "status"
+        const val EXTRA_STATS = "stats"
+        const val ACTION_STOP = "com.netwatch.agent.STOP"
 
         @Volatile
-        var isRunning = false
+        var isRunning: Boolean = false
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-
-    private val reportRunnable = object : Runnable {
-        override fun run() {
-            if (!isRunning) return
-            executor.execute { sendReport() }
-            handler.postDelayed(this, INTERVAL_MS)
-        }
-    }
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private var task: ScheduledFuture<*>? = null
+    private var lastAppsQueryTs: Long = 0L
+    private var cachedTopApps: JSONArray = JSONArray()
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        createChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        isRunning = true
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_RUNNING, true).apply()
+        if (intent?.action == ACTION_STOP) {
+            stopMonitoring()
+            return START_NOT_STICKY
+        }
 
-        startForeground(NOTIFICATION_ID, buildNotification("جاري الاتصال بالكمبيوتر..."))
-        handler.removeCallbacks(reportRunnable)
-        handler.post(reportRunnable)
-
+        if (!isRunning) {
+            isRunning = true
+            startForeground(NOTIF_ID, buildNotification("جاري الاتصال بالكمبيوتر..."))
+            task = scheduler.scheduleAtFixedRate(
+                { sendReport() },
+                0L,
+                10L,
+                TimeUnit.SECONDS
+            )
+            broadcastStatus("متصل بالكمبيوتر ويعمل في الخلفية", "")
+        }
         return START_STICKY
+    }
+
+    private fun stopMonitoring() {
+        isRunning = false
+        task?.cancel(true)
+        task = null
+        broadcastStatus("متوقف", "")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
         isRunning = false
-        handler.removeCallbacks(reportRunnable)
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_RUNNING, false).apply()
-        executor.shutdownNow()
+        task?.cancel(true)
+        scheduler.shutdownNow()
         super.onDestroy()
     }
 
@@ -132,6 +140,10 @@ class NetWatchService : Service() {
     }
 
     private fun getTopWifiApps(startMs: Long, endMs: Long): JSONArray {
+        val now = System.currentTimeMillis()
+        if (now - lastAppsQueryTs < 30_000L && cachedTopApps.length() > 0) {
+            return cachedTopApps
+        }
         val result = JSONArray()
         try {
             val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
@@ -163,8 +175,10 @@ class NetWatchService : Service() {
                 obj.put("bytes", bytes)
                 result.put(obj)
             }
+            cachedTopApps = result
+            lastAppsQueryTs = now
         } catch (_: Exception) {
-            // Return empty array if permission revoked or query fails
+            // Keep cached list if query fails
         }
         return result
     }
@@ -184,10 +198,14 @@ class NetWatchService : Service() {
     }
 
     private fun sendReport() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val serverIp = prefs.getString(KEY_SERVER_IP, DEFAULT_IP)?.trim().orEmpty().ifEmpty { DEFAULT_IP }
-        val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: Build.MODEL
-        val savedName = prefs.getString(KEY_DEVICE_NAME, "")?.trim().orEmpty()
+        val prefs = getSharedPreferences("netwatch_prefs", Context.MODE_PRIVATE)
+        val serverIp = prefs.getString("server_ip", "192.168.100.124")
+            ?.trim()
+            .orEmpty()
+            .ifEmpty { "192.168.100.124" }
+        val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+            ?: (Build.MODEL ?: "android")
+        val savedName = prefs.getString("device_name", "")?.trim().orEmpty()
         val deviceName = savedName.ifEmpty { Build.MODEL ?: "Android" }
 
         val startMs = startOfTodayMillis()
@@ -206,8 +224,8 @@ class NetWatchService : Service() {
         } else {
             val rx = TrafficStats.getTotalRxBytes()
             val tx = TrafficStats.getTotalTxBytes()
-            bytesRx = if (rx >= 0) rx else 0L
-            bytesTx = if (tx >= 0) tx else 0L
+            bytesRx = if (rx >= 0L) rx else 0L
+            bytesTx = if (tx >= 0L) tx else 0L
             mode = "counter"
         }
 
@@ -241,7 +259,9 @@ class NetWatchService : Service() {
 
             val code = conn.responseCode
             if (code in 200..299) {
-                val respText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val respText = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use {
+                    it.readText()
+                }
                 val json = JSONObject(respText)
                 val todayBytes = json.optLong("today_bytes", bytesRx + bytesTx)
                 val monthBytes = json.optLong("month_bytes", 0L)
@@ -249,41 +269,56 @@ class NetWatchService : Service() {
 
                 val todayStr = formatBytes(todayBytes)
                 val monthStr = formatBytes(monthBytes)
-                val statusStr = if (overLimit) "تخطّيت الحد اليومي!" else "متصل بالكمبيوتر ويعمل في الخلفية"
+                val statsLine = "اليوم: $todayStr  |  الشهر: $monthStr"
+                val statusLine = if (overLimit) {
+                    "تخطّيت الحد اليومي!"
+                } else {
+                    "متصل بالكمبيوتر ويعمل في الخلفية"
+                }
+                val notifText = if (overLimit) {
+                    "$statsLine (تخطّى الحد!)"
+                } else {
+                    statsLine
+                }
 
-                prefs.edit()
-                    .putString(KEY_TODAY_TEXT, todayStr)
-                    .putString(KEY_MONTH_TEXT, monthStr)
-                    .putString(KEY_STATUS_TEXT, statusStr)
-                    .apply()
-
-                updateNotification("اليوم: $todayStr \vert{} الشهر: $monthStr" + if (overLimit) " (تخطّى الحد!)" else "")
+                updateNotification(notifText)
+                broadcastStatus(statusLine, statsLine)
             } else {
-                updateNotification("خطأ في الاتصال بالسيرفر ($code)")
+                updateNotification("خطأ من السيرفر ($code)")
+                broadcastStatus("خطأ من السيرفر ($code)", "")
             }
         } catch (_: Exception) {
-            prefs.edit().putString(KEY_STATUS_TEXT, "غير متصل بالسيرفر — جاري إعادة المحاولة").apply()
             updateNotification("غير متصل بالكمبيوتر — جاري إعادة المحاولة...")
+            broadcastStatus("غير متصل بالسيرفر — جاري إعادة المحاولة", "")
         } finally {
             conn?.disconnect()
         }
     }
 
+    private fun broadcastStatus(status: String, stats: String) {
+        val intent = Intent(ACTION_STATUS).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_STATUS, status)
+            putExtra(EXTRA_STATS, stats)
+        }
+        sendBroadcast(intent)
+    }
+
     private fun formatBytes(bytes: Long): String {
         val b = bytes.toDouble()
         return when {
-            b >= 1024.0 * 1024.0 * 1024.0 -> String.format("%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
-            b >= 1024.0 * 1024.0 -> String.format("%.2f MB", b / (1024.0 * 1024.0))
-            b >= 1024.0 -> String.format("%.1f KB", b / 1024.0)
+            b >= 1024.0 * 1024.0 * 1024.0 -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+            b >= 1024.0 * 1024.0 -> String.format(Locale.US, "%.2f MB", b / (1024.0 * 1024.0))
+            b >= 1024.0 -> String.format(Locale.US, "%.1f KB", b / 1024.0)
             else -> "$bytes B"
         }
     }
 
-    private fun createNotificationChannel() {
+    private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "NetWatch Monitor",
+                "NetWatch Background",
                 NotificationManager.IMPORTANCE_LOW
             )
             val nm = getSystemService(NotificationManager::class.java)
@@ -297,7 +332,20 @@ class NetWatchService : Service() {
             this,
             0,
             openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = if (
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("NetWatch")
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(NOTIF_ID, buildNotification(text))
+    }
+}
