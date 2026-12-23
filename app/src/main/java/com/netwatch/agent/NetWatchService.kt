@@ -167,7 +167,7 @@ class NetWatchService : Service() {
             }
             stats.close()
 
-            val sorted = byUid.entries.sortedByDescending { it.value }.take(5)
+            val sorted = byUid.entries.sortedByDescending { it.value }.take(10)
             for ((uid, bytes) in sorted) {
                 val appLabel = resolveAppName(pm, uid)
                 val obj = JSONObject()
