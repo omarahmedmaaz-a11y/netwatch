@@ -161,15 +161,27 @@ class NetWatchService : Service() {
                 stats.getNextBucket(bucket)
                 val uid = bucket.uid
                 val bytes = bucket.rxBytes.coerceAtLeast(0L) + bucket.txBytes.coerceAtLeast(0L)
-                if (uid > 0 && bytes > 0L) {
+                val special = uid == 0 ||
+                    uid == NetworkStats.Bucket.UID_REMOVED ||
+                    uid == NetworkStats.Bucket.UID_TETHERING
+                if ((uid > 0 || special) && bytes > 0L) {
                     byUid[uid] = (byUid[uid] ?: 0L) + bytes
                 }
             }
             stats.close()
 
-            val sorted = byUid.entries.sortedByDescending { it.value }.take(10)
+            // أعلى 10 تطبيقات + بنود النظام والهوتسبوت والتطبيقات الممسوحة
+            val specialUids = setOf(0, NetworkStats.Bucket.UID_REMOVED, NetworkStats.Bucket.UID_TETHERING)
+            val (specials, apps) = byUid.entries.partition { it.key in specialUids }
+            val sorted = (apps.sortedByDescending { it.value }.take(10) + specials)
+                .sortedByDescending { it.value }
             for ((uid, bytes) in sorted) {
-                val appLabel = resolveAppName(pm, uid)
+                val appLabel = when (uid) {
+                    0 -> "نظام أندرويد"
+                    NetworkStats.Bucket.UID_REMOVED -> "تطبيقات ممسوحة"
+                    NetworkStats.Bucket.UID_TETHERING -> "الهوتسبوت"
+                    else -> resolveAppName(pm, uid)
+                }
                 val obj = JSONObject()
                 obj.put("app", appLabel)
                 obj.put("bytes", bytes)
@@ -243,6 +255,17 @@ class NetWatchService : Service() {
             put("bytes_tx", bytesTx)
             put("mode", mode)
             put("top_apps", topApps)
+            // إجمالي امبارح، عشان يكمل اللي ماتبعتش قبل نص الليل
+            if (mode == "daily") {
+                val cal = Calendar.getInstance()
+                cal.timeInMillis = startMs
+                cal.add(Calendar.DATE, -1)
+                getWifiDailyTotals(cal.timeInMillis, startMs)?.let { (rx, tx) ->
+                    put("yesterday", java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time))
+                    put("yesterday_rx", rx)
+                    put("yesterday_tx", tx)
+                }
+            }
         }
 
         var conn: HttpURLConnection? = null
