@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -31,6 +32,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggle: Button
     private lateinit var tvStatus: TextView
     private lateinit var tvStats: TextView
+
+    private var usageDialog: AlertDialog? = null
+    private var usageSkipped = false
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -72,7 +76,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         requestBatteryExemption()
-        requestUsageAccessIfNeeded()
 
         if (!NetWatchService.isRunning) {
             startMonitoringService()
@@ -96,18 +99,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestUsageAccessIfNeeded() {
-        val prefs = getSharedPreferences("netwatch_prefs", Context.MODE_PRIVATE)
-        if (!hasUsageAccess() && !prefs.getBoolean("usage_prompted_once", false)) {
-            prefs.edit().putBoolean("usage_prompted_once", true).apply()
-            Toast.makeText(
-                this,
-                "فعّل إذن الوصول للاستخدام لـ NetWatch لعرض أكتر التطبيقات استهلاكًا",
-                Toast.LENGTH_LONG
-            ).show()
+    override fun onResume() {
+        super.onResume()
+        if (hasUsageAccess()) {
+            usageDialog?.dismiss()
+        } else if (!usageSkipped && usageDialog?.isShowing != true) {
+            showUsageWelcome()
+        }
+    }
+
+    private fun showUsageWelcome() {
+        usageDialog = AlertDialog.Builder(this)
+            .setTitle("أهلًا بيك في NetWatch 👋")
+            .setMessage(
+                "عشان نحسب استهلاكك بدقة ونعرض أكتر التطبيقات، محتاجين إذن \"الوصول للاستخدام\".\n\n" +
+                    "1. دوس \"فتح الإعدادات\".\n" +
+                    "2. اختار NetWatch وفعّل الإذن.\n" +
+                    "3. ارجع للتطبيق.\n\n" +
+                    "لو ظهرت رسالة \"إعداد مقيّد\": دوس \"معلومات التطبيق\"، ثم الثلاث نقط، " +
+                    "ثم \"السماح بالإعدادات المقيدة\"."
+            )
+            .setCancelable(false)
+            .setPositiveButton("فتح الإعدادات") { _, _ -> openUsageSettings() }
+            .setNeutralButton("معلومات التطبيق") { _, _ ->
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                )
+            }
+            .setNegativeButton("بعدين") { _, _ -> usageSkipped = true }
+            .show()
+    }
+
+    private fun openUsageSettings() {
+        try {
+            // بعض الموبايلات بتفتح صفحة التطبيق مباشرة
+            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
             try {
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             } catch (_: Exception) {
+                Toast.makeText(this, "افتح الإعدادات ودوّر على: الوصول للاستخدام", Toast.LENGTH_LONG).show()
             }
         }
     }
