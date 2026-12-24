@@ -16,6 +16,7 @@ import android.net.TrafficStats
 import android.os.Build
 import android.os.IBinder
 import android.os.Process
+import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import org.json.JSONArray
@@ -38,6 +39,9 @@ class NetWatchService : Service() {
         const val NOTIF_ID = 1001
         const val ACTION_STATUS = "com.netwatch.agent.STATUS"
         const val EXTRA_STATUS = "status"
+        const val ALERT_CHANNEL_ID = "netwatch_alerts"
+        const val ALERT_NOTIF_ID = 1002
+        const val NEAR_LIMIT_THRESHOLD_BYTES = 150L * 1024 * 1024 // 150 MB
         const val EXTRA_STATS = "stats"
         const val ACTION_STOP = "com.netwatch.agent.STOP"
 
@@ -139,6 +143,9 @@ class NetWatchService : Service() {
         }
     }
 
+    private var lastTopAppLabel: String = ""
+    private var lastTopAppPackage: String? = null
+
     private fun getTopWifiApps(startMs: Long, endMs: Long): JSONArray {
         val now = System.currentTimeMillis()
         if (now - lastAppsQueryTs < 30_000L && cachedTopApps.length() > 0) {
@@ -175,12 +182,18 @@ class NetWatchService : Service() {
             val (specials, apps) = byUid.entries.partition { it.key in specialUids }
             val sorted = (apps.sortedByDescending { it.value }.take(10) + specials)
                 .sortedByDescending { it.value }
+            var topRealAppSet = false
             for ((uid, bytes) in sorted) {
                 val appLabel = when (uid) {
                     0 -> "نظام أندرويد"
                     NetworkStats.Bucket.UID_REMOVED -> "تطبيقات ممسوحة"
                     NetworkStats.Bucket.UID_TETHERING -> "الهوتسبوت"
                     else -> resolveAppName(pm, uid)
+                }
+                if (!topRealAppSet && uid !in specialUids) {
+                    lastTopAppLabel = appLabel
+                    lastTopAppPackage = pm.getPackagesForUid(uid)?.firstOrNull()
+                    topRealAppSet = true
                 }
                 val obj = JSONObject()
                 obj.put("app", appLabel)
@@ -293,6 +306,7 @@ class NetWatchService : Service() {
                 val todayBytes = json.optLong("today_bytes", bytesRx + bytesTx)
                 val monthBytes = json.optLong("month_bytes", 0L)
                 val overLimit = json.optBoolean("over_limit", false)
+                val dailyLimitGb = json.optDouble("daily_limit_gb", 0.0)
 
                 val todayStr = formatBytes(todayBytes)
                 val monthStr = formatBytes(monthBytes)
@@ -310,6 +324,7 @@ class NetWatchService : Service() {
 
                 updateNotification(notifText)
                 broadcastStatus(statusLine, statsLine)
+                maybeSendNearLimitAlert(prefs, dailyLimitGb, todayBytes, overLimit)
             } else {
                 updateNotification("خطأ من السيرفر ($code)")
                 broadcastStatus("خطأ من السيرفر ($code)", "")
@@ -320,6 +335,46 @@ class NetWatchService : Service() {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private fun maybeSendNearLimitAlert(
+        prefs: android.content.SharedPreferences,
+        dailyLimitGb: Double,
+        todayBytes: Long,
+        overLimit: Boolean
+    ) {
+        if (dailyLimitGb <= 0.0 || overLimit) return
+        val limitBytes = (dailyLimitGb * 1024 * 1024 * 1024).toLong()
+        val remaining = limitBytes - todayBytes
+        if (remaining <= 0 || remaining > NEAR_LIMIT_THRESHOLD_BYTES) return
+
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+        val lastAlertDay = prefs.getString("near_limit_alert_day", "")
+        if (lastAlertDay == today) return
+        prefs.edit().putString("near_limit_alert_day", today).apply()
+
+        val appPart = if (lastTopAppLabel.isNotBlank()) " أكتر استهلاك: $lastTopAppLabel." else ""
+        val text = "باقيلك ${formatBytes(remaining)} بس من حدك اليومي.$appPart"
+
+        val targetIntent = lastTopAppPackage?.let { pkg ->
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+        } ?: Intent(this, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            1,
+            targetIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setContentTitle("NetWatch — قربت تخلّص حدك اليومي")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        getSystemService(NotificationManager::class.java)?.notify(ALERT_NOTIF_ID, notif)
     }
 
     private fun broadcastStatus(status: String, stats: String) {
@@ -348,8 +403,14 @@ class NetWatchService : Service() {
                 "NetWatch Background",
                 NotificationManager.IMPORTANCE_LOW
             )
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "NetWatch — تنبيهات الحد اليومي",
+                NotificationManager.IMPORTANCE_HIGH
+            )
             val nm = getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(channel)
+            nm?.createNotificationChannel(alertChannel)
         }
     }
 
